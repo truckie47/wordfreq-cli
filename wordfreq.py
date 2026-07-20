@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+import argparse
 import glob
+import json
 import re
+import sys
 from pathlib import Path
 
 WORD_RE = re.compile(r"[A-Za-z0-9_']+")
+DEFAULT_TOP = 20
 
 
 def expand_inputs(patterns: list[str]) -> list[Path]:
@@ -72,3 +76,83 @@ def format_table(rows: list[tuple[str, int]], total: int) -> str:
         share = 100.0 * count / total if total else 0.0
         lines.append(f"{word.ljust(width)}  {count:5d}  {share:5.1f}%")
     return "\n".join(lines) + "\n"
+
+
+def format_json(rows: list[tuple[str, int]], total: int, unique: int) -> str:
+    """Render the same rows as a compact JSON document."""
+    payload = {
+        "total_words": total,
+        "unique_words": unique,
+        "results": [
+            {
+                "word": word,
+                "count": count,
+                "share": round(count / total, 4) if total else 0.0,
+            }
+            for word, count in rows
+        ],
+    }
+    return json.dumps(payload) + "\n"
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="wordfreq",
+        description="Count words across text files and print the most frequent ones.",
+    )
+    parser.add_argument(
+        "inputs",
+        nargs="+",
+        metavar="PATH",
+        help="files, directories or glob patterns",
+    )
+    parser.add_argument(
+        "--top",
+        type=int,
+        default=DEFAULT_TOP,
+        metavar="N",
+        help="rows to print (default: %(default)s)",
+    )
+    parser.add_argument(
+        "--min-length",
+        type=int,
+        default=1,
+        metavar="N",
+        help="drop tokens shorter than N characters (default: %(default)s)",
+    )
+    parser.add_argument(
+        "--case-sensitive",
+        action="store_true",
+        help="keep original casing instead of folding to lowercase",
+    )
+    parser.add_argument(
+        "--json",
+        action="store_true",
+        help="emit JSON instead of a table",
+    )
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    if args.top < 1:
+        parser.error("--top must be at least 1")
+    if args.min_length < 1:
+        parser.error("--min-length must be at least 1")
+    try:
+        files = expand_inputs(args.inputs)
+    except FileNotFoundError as exc:
+        print(f"wordfreq: {exc}", file=sys.stderr)
+        return 2
+    counts, first_seen, total = count_words(files, args.min_length, args.case_sensitive)
+    rows = rank_words(counts, first_seen, args.top)
+    if args.json:
+        sys.stdout.write(format_json(rows, total, len(counts)))
+    else:
+        sys.stdout.write(format_table(rows, total))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
